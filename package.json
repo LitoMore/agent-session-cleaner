@@ -1,0 +1,43 @@
+{
+  "name": "agent-session-cleaner",
+  "version": "0.0.1",
+  "description": "Inspect and safely clean local coding-agent sessions.",
+  "author": "LitoMore",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "agent-session-cleaner": "./dist/bin.js",
+    "asc": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "del-cli dist",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "start": "node --experimental-ffi dist/bin.js",
+    "dev": "node --experimental-ffi --import tsx src/bin.ts",
+    "demo": "node --experimental-ffi --import tsx src/bin.ts --demo",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-ffi node_modules/vitest/vitest.mjs run",
+    "prepublishOnly": "npm run check && npm test && npm run build"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.4.5",
+    "@opentui/react": "^0.4.5",
+    "react": "^19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.14",
+    "del-cli": "^7.0.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  }
+}

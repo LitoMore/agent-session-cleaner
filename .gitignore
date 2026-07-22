@@ -1,0 +1,9 @@
+node_modules/
+dist/
+package-lock.json
+npm-shrinkwrap.json
+pnpm-lock.yaml
+yarn.lock
+bun.lock
+*.log
+.DS_Store
