@@ -106,21 +106,14 @@ describe("mouse navigation", () => {
     expect(screen.captureCharFrame()).toContain("Provider        Claude Code")
   })
 
-  test("filters and reviews all orphaned sessions from the provider view", async () => {
+  test("reviews all orphaned sessions directly from the provider view", async () => {
     screen = await testRender(
       <App providers={createProviders()} demo />,
       { width: 120, height: 30 },
     )
     await act(async () => screen!.flush())
     expect(screen.captureCharFrame()).toContain("Show(s) All Orphaned Archived")
-
-    await act(async () => screen!.mockInput.pressKey("s"))
-    await act(async () => screen!.flush())
-    const filtered = screen.captureCharFrame()
-    expect(filtered).toContain("Providers · 7 sessions · 7 orphaned")
-    expect(filtered).toContain("Codex        2")
-    expect(filtered).toContain("Claude Code  3")
-    expect(filtered).toContain("OpenCode     2")
+    expect(screen.captureCharFrame()).toContain("Providers · 15 sessions · 7 orphaned")
 
     await act(async () => screen!.mockInput.pressKey("DELETE"))
     await act(async () => screen!.flush())
@@ -133,6 +126,31 @@ describe("mouse navigation", () => {
     await act(async () => screen!.flush())
     expect(screen.captureCharFrame()).not.toContain("Delete preview")
     expect(screen.captureCharFrame()).toContain("Demo mode never executes orphan cleanup commands.")
+  })
+
+  test("uses Delete for group orphan cleanup and Shift-Delete for the entire group", async () => {
+    screen = await testRender(
+      <App providers={createProviders()} demo />,
+      { width: 120, height: 30 },
+    )
+    await act(async () => screen!.flush())
+
+    await act(async () => screen!.mockInput.pressArrow("right"))
+    await act(async () => screen!.flush())
+    const groupFrame = screen.captureCharFrame()
+    expect(groupFrame).toContain("Del: orphaned")
+    expect(groupFrame).toContain("Shift+Del: entire group")
+
+    await act(async () => screen!.mockInput.pressKey("DELETE"))
+    await act(async () => screen!.flush())
+    expect(screen.captureCharFrame()).toContain("product orphaned sessions (1)")
+
+    await act(async () => screen!.mockInput.pressKey("n"))
+    await act(async () => screen!.flush())
+    await act(async () => screen!.mockInput.pressKey("DELETE", { shift: true }))
+    await act(async () => screen!.flush())
+    expect(screen.captureCharFrame()).toContain("product (2 sessions)")
+    expect(screen.captureCharFrame()).toContain("Permanently deletes 2 Codex sessions")
   })
 
   test("opens a single-session delete preview from inside a group", async () => {

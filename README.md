@@ -75,7 +75,8 @@ Show(s) All Orphaned Archived · Group(g) Project Repository Folder · Order(o) 
 | `1` / `2` / `3`          | Select Project / Repository / Folder    |
 | `/`                      | Search sessions in the current provider |
 | `r`                      | Refresh                                 |
-| `Del` or `Backspace`     | Review removal for the current context  |
+| `Del` or `Backspace`     | Review orphan cleanup or session removal |
+| `Shift-Del`              | Review removal of every session in a group |
 | `?`                      | Open or close Help                      |
 | `q`                      | Quit                                    |
 

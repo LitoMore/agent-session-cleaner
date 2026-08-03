@@ -28,7 +28,7 @@ type OrderMode = "updated" | "size" | "name"
 type DeleteTarget =
   | { type: "session"; session: AgentSession; provider: SessionProvider; plan: DeletePlan }
   | { type: "group"; group: SessionGroup; provider: SessionProvider; plan: BulkDeletePlan }
-  | { type: "orphaned"; sessions: AgentSession[]; plan: OrphanCleanupPlan }
+  | { type: "orphaned"; label: string; returnView: "providers" | "groups"; plan: OrphanCleanupPlan }
 
 const PROVIDER_IDS: ProviderId[] = ["codex", "claude", "opencode"]
 const GROUP_MODES: GroupMode[] = ["project", "repo", "folder"]
@@ -262,24 +262,34 @@ export function App({ providers, demo, initialSessions }: AppProps) {
     selectOrder(modes[(index + 1) % modes.length] ?? "updated")
   }, [orderMode, selectOrder])
 
-  const openDeletePreview = useCallback(() => {
+  const openDeletePreview = useCallback((action: "default" | "group" = "default") => {
     if (view === "providers") {
-      if (filterMode !== "orphaned") {
-        setNotice("Select the Orphaned filter to review all orphaned sessions.")
-        return
-      }
-      const plan = planOrphanCleanup(filteredSessions, providers)
+      const plan = planOrphanCleanup(result.sessions, providers)
       if (plan.candidateCount === 0) {
         setNotice(plan.description)
         return
       }
-      setDeleteTarget({ type: "orphaned", sessions: filteredSessions, plan })
+      setDeleteTarget({ type: "orphaned", label: "All orphaned sessions", returnView: "providers", plan })
       return
     }
     if (!provider) return
     if (view === "sessions" && selectedSession) {
       setDeleteTarget({ type: "session", session: selectedSession, provider, plan: provider.planDelete(selectedSession) })
     } else if (view === "groups" && selectedGroup) {
+      if (action !== "group") {
+        const plan = planOrphanCleanup(selectedGroup.sessions, providers)
+        if (plan.candidateCount === 0) {
+          setNotice("This group has no orphaned sessions.")
+          return
+        }
+        setDeleteTarget({
+          type: "orphaned",
+          label: `${selectedGroup.ref.label} orphaned sessions`,
+          returnView: "groups",
+          plan,
+        })
+        return
+      }
       const plan = provider.planBulkDelete?.(selectedGroup.sessions, groupMode)
       if (!plan) {
         setNotice(`${provider.label} does not support group deletion.`)
@@ -287,7 +297,7 @@ export function App({ providers, demo, initialSessions }: AppProps) {
       }
       setDeleteTarget({ type: "group", group: selectedGroup, provider, plan })
     }
-  }, [filterMode, filteredSessions, groupMode, provider, providers, selectedGroup, selectedSession, view])
+  }, [groupMode, provider, providers, result.sessions, selectedGroup, selectedSession, view])
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTarget || busy) return
@@ -305,7 +315,11 @@ export function App({ providers, demo, initialSessions }: AppProps) {
           : await executeOrphanCleanup({ demo, plan: deleteTarget.plan })
       setNotice(outcome.message)
       if (outcome.status === "deleted") {
-        setView(deleteTarget.type === "orphaned" ? "providers" : deleteTarget.type === "group" ? "groups" : "sessions")
+        setView(deleteTarget.type === "orphaned"
+          ? deleteTarget.returnView
+          : deleteTarget.type === "group"
+            ? "groups"
+            : "sessions")
         await refresh()
       }
     } catch (error) {
@@ -362,6 +376,7 @@ export function App({ providers, demo, initialSessions }: AppProps) {
     else if (key.name === "3" && view !== "providers") selectGroupMode("folder")
     else if ((key.name === "slash" || key.sequence === "/") && view !== "providers") setSearching(true)
     else if (key.name === "r") void refresh()
+    else if (key.shift && key.name === "delete" && view === "groups") openDeletePreview("group")
     else if (key.name === "d" || key.name === "delete" || key.name === "backspace") openDeletePreview()
   })
 
@@ -448,11 +463,14 @@ export function App({ providers, demo, initialSessions }: AppProps) {
               view={view}
               onBack={goBack}
               onRefresh={() => void refresh()}
-              onDelete={openDeletePreview}
-              orphanedCount={filterMode === "orphaned" ? filteredSessions.length : 0}
+              onDelete={() => openDeletePreview()}
+              onDeleteGroup={() => openDeletePreview("group")}
+              orphanedCount={view === "providers"
+                ? result.sessions.filter((session) => session.directoryExists === false).length
+                : selectedGroup?.orphanCount ?? 0}
             />
           )}
-          <DetailsHint view={view} filterMode={filterMode} />
+          <DetailsHint view={view} />
         </box>
       </box>
 
@@ -556,7 +574,8 @@ function Help({ showMouseAction, onClose }: { showMouseAction: boolean; onClose:
         <DetailLine label="o" value="Cycle Order" />
         <DetailLine label="/" value="Search sessions" />
         <DetailLine label="r" value="Refresh" />
-        <DetailLine label="Del" value="Review removal" color="#ed8796" />
+        <DetailLine label="Del" value="Remove session or orphaned sessions" color="#ed8796" />
+        <DetailLine label="Shift+Del" value="Remove every session in selected group" color="#ed8796" />
         <DetailLine label="?" value="Open or close Help" />
         <DetailLine label="q" value="Quit" />
       </box>
@@ -568,15 +587,13 @@ function Help({ showMouseAction, onClose }: { showMouseAction: boolean; onClose:
   )
 }
 
-function DetailsHint({ view, filterMode }: { view: View; filterMode: SessionFilter }) {
+function DetailsHint({ view }: { view: View }) {
   const text = view === "providers"
-    ? filterMode === "orphaned"
-      ? "Enter/→: browse groups · Del: review all orphaned"
-      : "Enter/→: browse groups"
+    ? "Enter/→: browse groups · Del: review all orphaned"
     : view === "groups"
-      ? "Enter/→: sessions · Del: delete this group"
+      ? "Enter/→: sessions · Del: orphaned · Shift+Del: entire group"
       : "Del: delete this session"
-  return <Row text={text} color="#718096" dim />
+  return <WrappingRow text={text} color="#718096" dim />
 }
 
 function DetailsActions({
@@ -584,24 +601,27 @@ function DetailsActions({
   onBack,
   onRefresh,
   onDelete,
+  onDeleteGroup,
   orphanedCount,
 }: {
   view: View
   onBack: () => void
   onRefresh: () => void
   onDelete: () => void
+  onDeleteGroup: () => void
   orphanedCount: number
 }) {
-  const canReviewOrphaned = view === "providers" && orphanedCount > 0
+  const canReviewOrphaned = view !== "sessions" && orphanedCount > 0
+  const actionRows = (canReviewOrphaned ? 1 : 0) + (view === "groups" || view === "sessions" ? 1 : 0)
   return (
-    <box style={{ height: view === "providers" && !canReviewOrphaned ? 1 : 2, flexShrink: 0, flexDirection: "column" }}>
+    <box style={{ height: 1 + actionRows, flexShrink: 0, flexDirection: "column" }}>
       <box style={{ height: 1, flexShrink: 0, flexDirection: "row" }}>
         {view !== "providers" && <MouseAction label="[ Back ]" onPress={onBack} />}
         <MouseAction label="[ Refresh ]" onPress={onRefresh} />
       </box>
-      {view === "groups" && <MouseAction label="[ Delete group… ]" onPress={onDelete} danger />}
-      {view === "sessions" && <MouseAction label="[ Delete session… ]" onPress={onDelete} danger />}
       {canReviewOrphaned && <MouseAction label={`[ Review ${orphanedCount} orphaned… ]`} onPress={onDelete} danger />}
+      {view === "groups" && <MouseAction label="[ Delete entire group… ]" onPress={onDeleteGroup} danger />}
+      {view === "sessions" && <MouseAction label="[ Delete session… ]" onPress={onDelete} danger />}
     </box>
   )
 }
@@ -801,7 +821,7 @@ function DeletePreview({
   const name = target.type === "group"
     ? `${target.group.ref.label} (${target.group.sessions.length} sessions)`
     : target.type === "orphaned"
-      ? `All orphaned sessions (${target.sessions.length})`
+      ? `${target.label} (${target.plan.candidateCount})`
       : target.session.title
   return (
     <box style={{ width: "100%", height: "100%", flexDirection: "column" }}>
@@ -918,6 +938,20 @@ function MouseAction({
 
 function Row({ text, color, dim, bold }: { text: string; color: string; dim?: boolean; bold?: boolean }) {
   return <text style={{ height: 1, flexShrink: 0 }} fg={color} attributes={bold ? BOLD : dim ? DIM : 0} wrapMode="none" truncate>{text}</text>
+}
+
+function WrappingRow({ text, color, dim, bold }: { text: string; color: string; dim?: boolean; bold?: boolean }) {
+  return (
+    <text
+      style={{ flexShrink: 0 }}
+      fg={color}
+      attributes={bold ? BOLD : dim ? DIM : 0}
+      wrapMode="word"
+      selectable={false}
+    >
+      {text}
+    </text>
+  )
 }
 
 function Spacer() {
