@@ -153,6 +153,22 @@ describe("mouse navigation", () => {
     expect(screen.captureCharFrame()).toContain("Permanently deletes 2 Codex sessions")
   })
 
+  test("accepts Shift-Backspace as group deletion when the terminal reports its modifier", async () => {
+    screen = await testRender(
+      <App providers={createProviders()} demo />,
+      { width: 120, height: 30, kittyKeyboard: true },
+    )
+    await act(async () => screen!.flush())
+
+    await act(async () => screen!.mockInput.pressArrow("right"))
+    await act(async () => screen!.flush())
+    await act(async () => screen!.mockInput.pressBackspace({ shift: true }))
+    await act(async () => screen!.flush())
+
+    expect(screen.captureCharFrame()).toContain("product (2 sessions)")
+    expect(screen.captureCharFrame()).toContain("Permanently deletes 2 Codex sessions")
+  })
+
   test("opens a single-session delete preview from inside a group", async () => {
     screen = await testRender(
       <App providers={createProviders()} demo />,

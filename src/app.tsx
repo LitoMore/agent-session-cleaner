@@ -355,6 +355,8 @@ export function App({ providers, demo, initialSessions }: AppProps) {
     const previous = key.name === "k" || key.name === "up" || (key.ctrl && key.name === "p")
     const forward = key.name === "return" || key.name === "l" || key.name === "right" || (key.ctrl && key.name === "f")
     const back = key.name === "escape" || key.name === "h" || key.name === "left" || (key.ctrl && key.name === "b")
+    const deleteKey = key.name === "delete" || key.name === "backspace"
+    const groupDeleteKey = key.shift && deleteKey
 
     if (key.name === "q" || (key.ctrl && key.name === "c")) renderer.destroy()
     else if (next) setSelectedIndex((value) => Math.min(value + 1, itemCount - 1))
@@ -376,8 +378,8 @@ export function App({ providers, demo, initialSessions }: AppProps) {
     else if (key.name === "3" && view !== "providers") selectGroupMode("folder")
     else if ((key.name === "slash" || key.sequence === "/") && view !== "providers") setSearching(true)
     else if (key.name === "r") void refresh()
-    else if (key.shift && key.name === "delete" && view === "groups") openDeletePreview("group")
-    else if (key.name === "d" || key.name === "delete" || key.name === "backspace") openDeletePreview()
+    else if (groupDeleteKey && view === "groups") openDeletePreview("group")
+    else if (key.name === "d" || deleteKey) openDeletePreview()
   })
 
   const visibleProviderIds = providerIds.slice(windowStart, windowStart + rowCapacity)
