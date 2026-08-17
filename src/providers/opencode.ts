@@ -1,15 +1,71 @@
+import {DatabaseSync} from "node:sqlite"
 import type { AgentSession, BulkDeletePlan, DeletePlan, GroupMode, SessionProvider } from "../domain.js"
 import { pathExists } from "../lib/files.js"
 import { NodeCommandRunner, commandError, type CommandRunner } from "../lib/process.js"
 
-interface OpenCodeSession {
+
+// Manually inspect the database schema of OpenCode, and then create corresponding sessionRow and sizeRow objects based on that schema.
+// sqlite3 "$(opencode db path)" ".schema session"
+// CREATE TABLE `session` (
+//           `id` text PRIMARY KEY,
+//           `project_id` text NOT NULL,
+//           `workspace_id` text,
+//           `parent_id` text,
+//           `slug` text NOT NULL,
+//           `directory` text NOT NULL,
+//           `path` text,
+//           `title` text NOT NULL,
+//           `version` text NOT NULL,
+//           `share_url` text,
+//           `summary_additions` integer,
+//           `summary_deletions` integer,
+//           `summary_files` integer,
+//           `summary_diffs` text,
+//           `metadata` text,
+//           `cost` real DEFAULT 0 NOT NULL,
+//           `tokens_input` integer DEFAULT 0 NOT NULL,
+//           `tokens_output` integer DEFAULT 0 NOT NULL,
+//           `tokens_reasoning` integer DEFAULT 0 NOT NULL,
+//           `tokens_cache_read` integer DEFAULT 0 NOT NULL,
+//           `tokens_cache_write` integer DEFAULT 0 NOT NULL,
+//           `revert` text,
+//           `permission` text,
+//           `agent` text,
+//           `model` text,
+//           `time_created` integer NOT NULL,
+//           `time_updated` integer NOT NULL,
+//           `time_compacting` integer,
+//           `time_archived` integer,
+//           CONSTRAINT `fk_session_project_id_project_id_fk` FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON DELETE CASCADE
+//         );
+// CREATE INDEX `session_project_idx` ON `session` (`project_id`);
+// CREATE INDEX `session_workspace_idx` ON `session` (`workspace_id`);
+// CREATE INDEX `session_parent_idx` ON `session` (`parent_id`);
+interface OpenCodeSessionRow {
   id: string
-  title?: string
-  updated?: number
-  created?: number
-  projectId?: string
-  directory?: string
+  title: string
+  directory: string
+  time_created: number
+  time_updated: number
+  project_id: string
 }
+
+interface OpenCodeSessionSizeRow {
+  session_id: string
+  size_bytes: number
+}
+
+const SESSION_SQL = `
+SELECT
+  id,
+  title,
+  directory,
+  time_created,
+  time_updated,
+  project_id
+FROM session
+ORDER BY time_updated DESC
+`.trim()
 
 const SESSION_SIZES_SQL = `
 SELECT
@@ -34,6 +90,24 @@ SELECT
 FROM session s
 `.trim()
 
+async function getOpenCodeDatabasePath(runner: CommandRunner): Promise<string | undefined> {
+  try {
+    const result = await runner.run(["opencode", "db", "path"], {
+      timeoutMs: 5_000,
+    })
+
+    if (result.exitCode !== 0) {
+      return undefined;
+    }
+
+    const databasePath = result.stdout.trim();
+
+    return databasePath || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class OpenCodeProvider implements SessionProvider {
   readonly id = "opencode" as const
   readonly label = "OpenCode"
@@ -41,38 +115,45 @@ export class OpenCodeProvider implements SessionProvider {
   constructor(private readonly runner: CommandRunner = new NodeCommandRunner()) {}
 
   async list(): Promise<AgentSession[]> {
-    const command = ["opencode", "session", "list", "--format", "json"]
-    const result = await this.runner.run(command, { timeoutMs: 15_000 })
-    if (result.exitCode !== 0) throw commandError(command, result)
-    const sessions = parseOpenCodeJson(result.stdout)
-    const sizes = await this.loadSizes()
-    return Promise.all(
-      sessions.map(async (session) => ({
-        provider: this.id,
-        id: session.id,
-        title: session.title || "Untitled OpenCode session",
-        directory: session.directory,
-        directoryExists: await pathExists(session.directory),
-        createdAt: session.created,
-        updatedAt: session.updated,
-        sizeBytes: sizes.get(session.id),
-        status: "inactive",
-        archived: false,
-        metadata: {
-          projectId: session.projectId,
-          adapter: "native-cli-json",
-        },
-      } satisfies AgentSession)),
-    )
-  }
+    const dbPath = await getOpenCodeDatabasePath(this.runner)
 
-  private async loadSizes(): Promise<Map<string, number>> {
-    const command = ["opencode", "db", SESSION_SIZES_SQL, "--format", "tsv"]
+    if (!dbPath || !(await pathExists(dbPath))) {
+      return []
+    }
+
+    const db = new DatabaseSync(dbPath, {
+      readOnly: true,
+    })
+
     try {
-      const result = await this.runner.run(command, { timeoutMs: 15_000 })
-      return result.exitCode === 0 ? parseOpenCodeSizes(result.stdout) : new Map()
-    } catch {
-      return new Map()
+      const sessions = db.prepare(SESSION_SQL).all() as unknown as OpenCodeSessionRow[]
+
+
+      const sizes = db.prepare(SESSION_SIZES_SQL).all() as unknown as OpenCodeSessionSizeRow[]
+
+      const sizeMap = new Map(sizes.map((row) => [row.session_id, row.size_bytes]))
+      return Promise.all(
+        sessions.map(async (session) => ({
+          provider: this.id,
+          id: session.id,
+          title: session.title,
+          directory: session.directory,
+          directoryExists: await pathExists(session.directory),
+          createdAt: session.time_created,
+          updatedAt: session.time_updated,
+          sizeBytes: sizeMap.get(session.id),
+          status: "inactive",
+          archived: false,
+          metadata: {
+            projectId: session.project_id || undefined,
+            adapter: "sqlite",
+            databasePath: dbPath,
+          }
+        }))
+      )
+    }
+    finally {
+      db.close()
     }
   }
 
@@ -99,8 +180,7 @@ export class OpenCodeProvider implements SessionProvider {
       sessionIds: sessions.map((session) => session.id),
       supported: sessions.length > 0 && sessions.every((session) => session.status !== "active"),
       commands: sessions.map((session) => ["opencode", "session", "delete", session.id]),
-      description: sessions.some((session) => session.status === "active")
-        ? "The group contains an active OpenCode session and cannot be deleted safely."
+      description: sessions.some((session) => session.status === "active") ? "The group contains an active OpenCode session and cannot be deleted safely."
         : `Permanently deletes ${sessions.length} OpenCode sessions and their child sessions.`,
       cascadesToChildren: true,
       mayDeleteAdditionalData: false,
@@ -110,30 +190,4 @@ export class OpenCodeProvider implements SessionProvider {
   async deleteBulk(sessions: AgentSession[], _mode: GroupMode): Promise<void> {
     for (const session of sessions) await this.delete(session)
   }
-}
-
-export function parseOpenCodeJson(output: string): OpenCodeSession[] {
-  const cleaned = output.replace(/\u001b\[[0-9;]*m/g, "")
-  const start = cleaned.indexOf("[")
-  const end = cleaned.lastIndexOf("]")
-  if (start < 0 || end < start) throw new Error("OpenCode did not return a JSON session list")
-  const value = JSON.parse(cleaned.slice(start, end + 1))
-  if (!Array.isArray(value)) throw new Error("OpenCode session output was not an array")
-  return value.filter(
-    (item): item is OpenCodeSession => Boolean(item && typeof item === "object" && typeof item.id === "string"),
-  )
-}
-
-export function parseOpenCodeSizes(output: string): Map<string, number> {
-  const sizes = new Map<string, number>()
-  const lines = output.replace(/\u001b\[[0-9;]*m/g, "").trim().split("\n")
-  for (const line of lines) {
-    const separator = line.lastIndexOf("\t")
-    if (separator < 0) continue
-    const id = line.slice(0, separator).trim()
-    const size = Number(line.slice(separator + 1).trim())
-    if (!id || id === "session_id" || !Number.isFinite(size) || size < 0) continue
-    sizes.set(id, size)
-  }
-  return sizes
 }
